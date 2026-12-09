@@ -1,0 +1,33 @@
+# macOS
+.DS_Store
+.AppleDouble
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Go
+/vendor/
+/bin/
+*.test
+*.out
+coverage.out
+
+# Logs
+*.log
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Temporary files
+tmp/
+temp/
+
+# Docker / local data
+postgres_data/
