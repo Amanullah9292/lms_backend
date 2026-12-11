@@ -31,3 +31,6 @@ temp/
 
 # Docker / local data
 postgres_data/
+.env
+.env.*
+!.env.example

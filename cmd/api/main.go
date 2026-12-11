@@ -27,9 +27,11 @@ func main() {
 
 		w.WriteHeader(http.StatusOK)
 
-		json.NewEncoder(w).Encode(HealthResponse{
+		if err := json.NewEncoder(w).Encode(HealthResponse{
 			Status: "ok",
-		})
+		}); err != nil {
+			log.Printf("Health response error: %v", err)
+		}
 	})
 
 	server := &http.Server{
@@ -38,7 +40,8 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("API server listening on %s", server.Addr)
+	log.Println("Starting University LMS API")
+	log.Println("Assuming bootstrap has already been completed")
 
 	if err := server.ListenAndServe(); err != nil &&
 		err != http.ErrServerClosed {
