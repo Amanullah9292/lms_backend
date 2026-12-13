@@ -31,6 +31,15 @@ temp/
 
 # Docker / local data
 postgres_data/
-.env
-.env.*
-!.env.example
+
+# Claude Code local context (session.md, memory.md, local settings)
+.claude/
+CLAUDE.local.md
+
+# Go debug / profiling artifacts
+__debug_bin*
+*.prof
+*.pprof
+
+# Build output
+/dist/

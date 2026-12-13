@@ -74,7 +74,14 @@ type CampusUpdate struct {
 	Name     *string
 	Location *Location
 	Area     *Area
-	Contact  *Contact
+	Contact  *ContactUpdate
+}
+
+// ContactUpdate is a partial contact change.
+// A nil field is left unchanged; a non-nil empty string clears it.
+type ContactUpdate struct {
+	Email *string
+	Phone *string
 }
 
 var campusCodePattern = regexp.MustCompile(
@@ -224,11 +231,44 @@ func ValidateUpdate(update CampusUpdate) (CampusUpdate, error) {
 	}
 
 	if update.Contact != nil {
-		contact, err := ValidateContact(*update.Contact)
+		contact, err := ValidateContactUpdate(*update.Contact)
 		if err != nil {
 			return update, err
 		}
 		update.Contact = &contact
+	}
+
+	return update, nil
+}
+
+// ValidateContactUpdate validates only the contact fields that were supplied.
+// At least one field must be supplied.
+func ValidateContactUpdate(update ContactUpdate) (ContactUpdate, error) {
+	if update.Email == nil && update.Phone == nil {
+		return update, ErrInvalidCampus
+	}
+
+	var contact Contact
+
+	if update.Email != nil {
+		contact.Email = *update.Email
+	}
+
+	if update.Phone != nil {
+		contact.Phone = *update.Phone
+	}
+
+	contact, err := ValidateContact(contact)
+	if err != nil {
+		return update, err
+	}
+
+	if update.Email != nil {
+		update.Email = &contact.Email
+	}
+
+	if update.Phone != nil {
+		update.Phone = &contact.Phone
 	}
 
 	return update, nil
