@@ -15,7 +15,17 @@ var (
 	ErrAdminIDConflict    = errors.New("administrator ID already exists")
 	ErrInvalidCampus      = errors.New("invalid campus information")
 	ErrInvalidAdmin       = errors.New("invalid administrator information")
-	ErrInvalidID          = errors.New("invalid campus ID")
+	ErrInvalidID          = errors.New("invalid campus code")
+	ErrCampusInactive     = errors.New("campus is inactive")
+)
+
+// Status is the campus lifecycle state. Deactivating a campus keeps all
+// of its details so it can be activated again later.
+type Status string
+
+const (
+	StatusActive   Status = "active"
+	StatusInactive Status = "inactive"
 )
 
 type AreaUnit string
@@ -44,10 +54,12 @@ type Contact struct {
 	Phone string `json:"phone,omitempty"`
 }
 
+// Campus is identified by its code (for example PBK001). The code is
+// unique and never changes, even when the campus is renamed.
 type Campus struct {
-	ID        string    `json:"id"`
 	Code      string    `json:"code"`
 	Name      string    `json:"name"`
+	Status    Status    `json:"status"`
 	Location  Location  `json:"location"`
 	Area      Area      `json:"area"`
 	Contact   Contact   `json:"contact"`
@@ -58,7 +70,7 @@ type Campus struct {
 // PasswordHash is internal and must never be returned through HTTP.
 type CampusAdministrator struct {
 	ID           string    `json:"id"`
-	CampusID     string    `json:"campusId"`
+	CampusCode   string    `json:"campusCode"`
 	Name         string    `json:"name"`
 	AdminID      string    `json:"adminId"`
 	PasswordHash string    `json:"-"`
@@ -84,16 +96,24 @@ type ContactUpdate struct {
 	Phone *string
 }
 
-var campusCodePattern = regexp.MustCompile(
-	`^[A-Za-z0-9][A-Za-z0-9._-]{0,30}[A-Za-z0-9]$`,
-)
+// Campus codes are three capital letters followed by three digits.
+// Lowercase input is rejected, not converted.
+var campusCodePattern = regexp.MustCompile(`^[A-Z]{3}[0-9]{3}$`)
 
 var adminIDPattern = regexp.MustCompile(
 	`^[A-Za-z0-9][A-Za-z0-9._@+-]{1,126}[A-Za-z0-9]$`,
 )
 
+// ValidateCode reports ErrInvalidID when code is not a campus code.
+func ValidateCode(code string) error {
+	if !campusCodePattern.MatchString(code) {
+		return ErrInvalidID
+	}
+
+	return nil
+}
+
 func NormalizeAndValidateCampus(c Campus) (Campus, error) {
-	c.Code = strings.ToUpper(strings.TrimSpace(c.Code))
 	c.Name = strings.TrimSpace(c.Name)
 
 	if !campusCodePattern.MatchString(c.Code) {

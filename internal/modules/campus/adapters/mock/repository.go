@@ -11,25 +11,26 @@ import (
 	"github.com/mac/fuuast_lms/internal/modules/campus/domain"
 )
 
+// Repository is an in-memory CampusRepository. Campuses are keyed by
+// their code, so the code map is also the code uniqueness index.
 type Repository struct {
 	mu sync.RWMutex
 
+	// Keyed by campus code.
 	campuses map[string]domain.Campus
 
-	// Exactly one primary administrator per campus initially.
+	// Exactly one primary administrator per campus, keyed by campus code.
 	administrators map[string]domain.CampusAdministrator
 
-	// University-wide uniqueness indexes.
-	campusCodeIndex map[string]string
-	adminIDIndex    map[string]string
+	// University-wide administrator ID index: lowercased admin ID → code.
+	adminIDIndex map[string]string
 }
 
 func NewRepository() *Repository {
 	return &Repository{
-		campuses:        make(map[string]domain.Campus),
-		administrators:  make(map[string]domain.CampusAdministrator),
-		campusCodeIndex: make(map[string]string),
-		adminIDIndex:    make(map[string]string),
+		campuses:       make(map[string]domain.Campus),
+		administrators: make(map[string]domain.CampusAdministrator),
+		adminIDIndex:   make(map[string]string),
 	}
 }
 
@@ -45,38 +46,28 @@ func (r *Repository) Create(
 		return domain.CampusRecord{}, err
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if _, exists := r.campuses[campus.ID]; exists {
-		return domain.CampusRecord{}, domain.ErrInvalidCampus
-	}
-
-	if administrator.CampusID != campus.ID {
+	if administrator.CampusCode != campus.Code {
 		return domain.CampusRecord{}, domain.ErrInvalidAdmin
 	}
 
-	codeKey := strings.ToUpper(campus.Code)
-	adminKey := strings.ToLower(administrator.AdminID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
-	if _, exists := r.campusCodeIndex[codeKey]; exists {
+	if _, exists := r.campuses[campus.Code]; exists {
 		return domain.CampusRecord{}, domain.ErrCampusCodeConflict
 	}
+
+	adminKey := strings.ToLower(administrator.AdminID)
 
 	if _, exists := r.adminIDIndex[adminKey]; exists {
 		return domain.CampusRecord{}, domain.ErrAdminIDConflict
 	}
 
-	if _, exists := r.administrators[campus.ID]; exists {
-		return domain.CampusRecord{}, domain.ErrInvalidAdmin
-	}
-
-	// All validation and uniqueness checks have passed.
+	// All checks have passed.
 	// Store both records while holding the same lock.
-	r.campuses[campus.ID] = campus
-	r.administrators[campus.ID] = administrator
-	r.campusCodeIndex[codeKey] = campus.ID
-	r.adminIDIndex[adminKey] = campus.ID
+	r.campuses[campus.Code] = campus
+	r.administrators[campus.Code] = administrator
+	r.adminIDIndex[adminKey] = campus.Code
 
 	return domain.CampusRecord{
 		Campus:        campus,
@@ -84,6 +75,7 @@ func (r *Repository) Create(
 	}, nil
 }
 
+// List returns active and inactive campuses, sorted by code.
 func (r *Repository) List(
 	ctx context.Context,
 	offset int,
@@ -99,8 +91,8 @@ func (r *Repository) List(
 
 	items := make([]domain.CampusRecord, 0, len(r.campuses))
 
-	for id, campus := range r.campuses {
-		administrator, exists := r.administrators[id]
+	for code, campus := range r.campuses {
+		administrator, exists := r.administrators[code]
 		if !exists {
 			continue
 		}
@@ -129,9 +121,9 @@ func (r *Repository) List(
 	return items[offset:end], total, nil
 }
 
-func (r *Repository) GetByID(
+func (r *Repository) GetByCode(
 	ctx context.Context,
-	id string,
+	code string,
 ) (domain.CampusRecord, error) {
 
 	if err := ctx.Err(); err != nil {
@@ -141,25 +133,12 @@ func (r *Repository) GetByID(
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	campus, exists := r.campuses[id]
-	if !exists {
-		return domain.CampusRecord{}, domain.ErrNotFound
-	}
-
-	administrator, exists := r.administrators[id]
-	if !exists {
-		return domain.CampusRecord{}, domain.ErrNotFound
-	}
-
-	return domain.CampusRecord{
-		Campus:        campus,
-		Administrator: administrator,
-	}, nil
+	return r.record(code)
 }
 
 func (r *Repository) Update(
 	ctx context.Context,
-	id string,
+	code string,
 	update domain.CampusUpdate,
 	updatedAt time.Time,
 ) (domain.CampusRecord, error) {
@@ -171,14 +150,15 @@ func (r *Repository) Update(
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	campus, exists := r.campuses[id]
-	if !exists {
-		return domain.CampusRecord{}, domain.ErrNotFound
+	record, err := r.record(code)
+	if err != nil {
+		return domain.CampusRecord{}, err
 	}
 
-	administrator, exists := r.administrators[id]
-	if !exists {
-		return domain.CampusRecord{}, domain.ErrNotFound
+	campus := record.Campus
+
+	if campus.Status == domain.StatusInactive {
+		return domain.CampusRecord{}, domain.ErrCampusInactive
 	}
 
 	if update.Name != nil {
@@ -205,7 +185,63 @@ func (r *Repository) Update(
 
 	campus.UpdatedAt = updatedAt
 
-	r.campuses[id] = campus
+	r.campuses[code] = campus
+
+	return domain.CampusRecord{
+		Campus:        campus,
+		Administrator: record.Administrator,
+	}, nil
+}
+
+func (r *Repository) SetStatus(
+	ctx context.Context,
+	code string,
+	status domain.Status,
+	updatedAt time.Time,
+) (domain.CampusRecord, error) {
+
+	if err := ctx.Err(); err != nil {
+		return domain.CampusRecord{}, err
+	}
+
+	switch status {
+	case domain.StatusActive, domain.StatusInactive:
+	default:
+		return domain.CampusRecord{}, domain.ErrInvalidCampus
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	record, err := r.record(code)
+	if err != nil {
+		return domain.CampusRecord{}, err
+	}
+
+	// Same status: nothing changes, not even UpdatedAt.
+	if record.Campus.Status == status {
+		return record, nil
+	}
+
+	record.Campus.Status = status
+	record.Campus.UpdatedAt = updatedAt
+
+	r.campuses[code] = record.Campus
+
+	return record, nil
+}
+
+// record must be called with r.mu held.
+func (r *Repository) record(code string) (domain.CampusRecord, error) {
+	campus, exists := r.campuses[code]
+	if !exists {
+		return domain.CampusRecord{}, domain.ErrNotFound
+	}
+
+	administrator, exists := r.administrators[code]
+	if !exists {
+		return domain.CampusRecord{}, domain.ErrNotFound
+	}
 
 	return domain.CampusRecord{
 		Campus:        campus,

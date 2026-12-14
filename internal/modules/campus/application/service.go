@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mac/fuuast_lms/internal/modules/campus/domain"
+	"github.com/mac/fuuast_lms/internal/platform/authctx"
 )
 
 type Service struct {
@@ -36,9 +37,9 @@ func (s *Service) Create(
 
 	// Validate and normalize campus information.
 	campus := domain.Campus{
-		ID:       uuid.NewString(),
 		Code:     input.Code,
 		Name:     input.Name,
+		Status:   domain.StatusActive,
 		Location: input.Location,
 		Area:     input.Area,
 		Contact:  input.Contact,
@@ -89,7 +90,7 @@ func (s *Service) Create(
 
 	administrator := domain.CampusAdministrator{
 		ID:           uuid.NewString(),
-		CampusID:     campus.ID,
+		CampusCode:   campus.Code,
 		Name:         adminName,
 		AdminID:      adminID,
 		PasswordHash: passwordHash,
@@ -132,29 +133,35 @@ func (s *Service) List(
 	}, nil
 }
 
-// GetByID retrieves a campus and its primary administrator.
-func (s *Service) GetByID(
+// GetByCode retrieves a campus and its primary administrator.
+func (s *Service) GetByCode(
 	ctx context.Context,
-	id string,
+	code string,
 ) (domain.CampusRecord, error) {
 
-	if _, err := uuid.Parse(id); err != nil {
-		return domain.CampusRecord{}, domain.ErrInvalidID
+	if err := domain.ValidateCode(code); err != nil {
+		return domain.CampusRecord{}, err
 	}
 
-	return s.repository.GetByID(ctx, id)
+	return s.repository.GetByCode(ctx, code)
 }
 
 // Update changes campus details without changing its code
-// or primary administrator identity.
+// or primary administrator identity. Inactive campuses cannot be updated.
+// A super admin may update any campus; a campus admin only its own.
 func (s *Service) Update(
 	ctx context.Context,
-	id string,
+	actor authctx.Principal,
+	code string,
 	update domain.CampusUpdate,
 ) (domain.CampusRecord, error) {
 
-	if _, err := uuid.Parse(id); err != nil {
-		return domain.CampusRecord{}, domain.ErrInvalidID
+	if err := domain.ValidateCode(code); err != nil {
+		return domain.CampusRecord{}, err
+	}
+
+	if !canUpdate(actor, code) {
+		return domain.CampusRecord{}, ErrForbidden
 	}
 
 	validated, err := domain.ValidateUpdate(update)
@@ -164,8 +171,51 @@ func (s *Service) Update(
 
 	return s.repository.Update(
 		ctx,
-		id,
+		code,
 		validated,
 		time.Now().UTC(),
 	)
+}
+
+// canUpdate is the own-campus rule.
+func canUpdate(actor authctx.Principal, code string) bool {
+	switch actor.Type {
+	case authctx.TypeSuperAdmin:
+		return true
+	case authctx.TypeCampusAdmin:
+		return actor.CampusCode != "" && actor.CampusCode == code
+	default:
+		return false
+	}
+}
+
+// Deactivate marks the campus inactive. Its details are kept.
+// Deactivating an inactive campus is not an error.
+func (s *Service) Deactivate(
+	ctx context.Context,
+	code string,
+) (domain.CampusRecord, error) {
+	return s.setStatus(ctx, code, domain.StatusInactive)
+}
+
+// Activate makes the campus active again with its previous details.
+// Activating an active campus is not an error.
+func (s *Service) Activate(
+	ctx context.Context,
+	code string,
+) (domain.CampusRecord, error) {
+	return s.setStatus(ctx, code, domain.StatusActive)
+}
+
+func (s *Service) setStatus(
+	ctx context.Context,
+	code string,
+	status domain.Status,
+) (domain.CampusRecord, error) {
+
+	if err := domain.ValidateCode(code); err != nil {
+		return domain.CampusRecord{}, err
+	}
+
+	return s.repository.SetStatus(ctx, code, status, time.Now().UTC())
 }

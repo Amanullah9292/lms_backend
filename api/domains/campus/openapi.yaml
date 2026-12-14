@@ -3,17 +3,28 @@ openapi: 3.1.0
 info:
   title: University LMS - Campus API
   version: 1.0.0
-  description: Campus management and administrator provisioning.
+  description: |
+    Campus management and administrator provisioning.
+
+    A campus is identified by its code (for example PBK001). The code is
+    unique and never changes, even when the campus is renamed.
+
+    Roles: super_admin creates, deactivates and activates campuses and may
+    update any campus. campus_admin can see every campus but can update
+    only its own campus.
 
 servers:
   - url: /
+
+security:
+  - bearerAuth: [super_admin, campus_admin]
 
 paths:
   /api/v1/campuses:
     get:
       operationId: listCampuses
       tags: [Campuses]
-      summary: List campuses
+      summary: List campuses (active and inactive)
       parameters:
         - name: page
           in: query
@@ -37,11 +48,17 @@ paths:
                 $ref: "#/components/schemas/CampusListResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
     post:
       operationId: createCampus
       tags: [Campuses]
       summary: Create campus and primary administrator
+      security:
+        - bearerAuth: [super_admin]
       requestBody:
         required: true
         content:
@@ -57,17 +74,18 @@ paths:
                 $ref: "#/components/schemas/CampusRecord"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
 
-  /api/v1/campuses/{campusID}:
+  /api/v1/campuses/{campusCode}:
     parameters:
-      - name: campusID
-        in: path
-        required: true
-        schema:
-          type: string
-          pattern: '^[0-9a-fA-F-]{36}$'
+      - $ref: "#/components/parameters/CampusCode"
 
     get:
       operationId: getCampus
@@ -80,6 +98,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CampusRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -87,6 +111,10 @@ paths:
       operationId: updateCampus
       tags: [Campuses]
       summary: Update campus details
+      description: |
+        Only the fields sent are changed. In contact, "" clears a value.
+        campus_admin may update only its own campus. Inactive campuses
+        cannot be updated (409 CAMPUS_INACTIVE).
       requestBody:
         required: true
         content:
@@ -102,11 +130,92 @@ paths:
                 $ref: "#/components/schemas/CampusRecord"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+
+    delete:
+      operationId: deactivateCampus
+      tags: [Campuses]
+      summary: Deactivate campus
+      description: |
+        Marks the campus inactive and keeps all of its details.
+        Deactivating an inactive campus is not an error.
+      security:
+        - bearerAuth: [super_admin]
+      responses:
+        "204":
+          description: Campus is inactive
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/campuses/{campusCode}/activate:
+    parameters:
+      - $ref: "#/components/parameters/CampusCode"
+
+    post:
+      operationId: activateCampus
+      tags: [Campuses]
+      summary: Activate campus
+      description: |
+        Makes an inactive campus active again with its previous details.
+        Activating an active campus is not an error.
+      security:
+        - bearerAuth: [super_admin]
+      responses:
+        "200":
+          description: Campus is active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CampusRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+
+  parameters:
+    CampusCode:
+      name: campusCode
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/CampusCode"
+
   schemas:
+    CampusCode:
+      type: string
+      description: Three capital letters and three digits, for example PBK001.
+      pattern: '^[A-Z]{3}[0-9]{3}$'
+      examples: [PBK001]
+
+    CampusStatus:
+      type: string
+      enum: [active, inactive]
+
     CampusLocation:
       type: object
       additionalProperties: false
@@ -135,6 +244,7 @@ components:
       properties:
         value:
           type: number
+          format: double
           exclusiveMinimum: 0
         unit:
           type: string
@@ -146,7 +256,20 @@ components:
       properties:
         email:
           type: string
-          format: email
+          maxLength: 254
+        phone:
+          type: string
+          maxLength: 32
+
+    UpdateCampusContact:
+      description: Only the fields sent are changed. "" clears a value.
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        email:
+          type: string
+          maxLength: 254
         phone:
           type: string
           maxLength: 32
@@ -157,9 +280,7 @@ components:
       required: [code, name, location, area]
       properties:
         code:
-          type: string
-          minLength: 2
-          maxLength: 32
+          $ref: "#/components/schemas/CampusCode"
         name:
           type: string
           minLength: 2
@@ -203,21 +324,21 @@ components:
     Campus:
       type: object
       required:
-        - id
         - code
         - name
+        - status
         - location
         - area
+        - contact
         - createdAt
         - updatedAt
       properties:
-        id:
-          type: string
-          format: uuid
         code:
-          type: string
+          $ref: "#/components/schemas/CampusCode"
         name:
           type: string
+        status:
+          $ref: "#/components/schemas/CampusStatus"
         location:
           $ref: "#/components/schemas/CampusLocation"
         area:
@@ -233,14 +354,13 @@ components:
 
     CampusAdministrator:
       type: object
-      required: [id, campusId, name, adminId, createdAt]
+      required: [id, campusCode, name, adminId, createdAt]
       properties:
         id:
           type: string
           format: uuid
-        campusId:
-          type: string
-          format: uuid
+        campusCode:
+          $ref: "#/components/schemas/CampusCode"
         name:
           type: string
         adminId:
@@ -268,7 +388,6 @@ components:
             $ref: "#/components/schemas/CampusRecord"
         total:
           type: integer
-          format: int64
         page:
           type: integer
         pageSize:
@@ -288,7 +407,16 @@ components:
         area:
           $ref: "#/components/schemas/CampusArea"
         contact:
-          $ref: "#/components/schemas/CampusContact"
+          $ref: "#/components/schemas/UpdateCampusContact"
+
+    FieldError:
+      type: object
+      required: [field, reason]
+      properties:
+        field:
+          type: string
+        reason:
+          type: string
 
     ErrorResponse:
       type: object
@@ -298,24 +426,53 @@ components:
           type: string
         message:
           type: string
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/FieldError"
 
   responses:
     BadRequest:
-      description: Invalid request
+      description: Invalid request (VALIDATION_FAILED, MALFORMED_JSON, ...)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    Unauthorized:
+      description: Missing or invalid bearer token (UNAUTHENTICATED)
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    Forbidden:
+      description: Caller may not do this (FORBIDDEN)
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
 
     NotFound:
-      description: Resource not found
+      description: Resource not found (CAMPUS_NOT_FOUND)
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
 
     Conflict:
-      description: Resource conflict
+      description: Conflict (CAMPUS_CODE_EXISTS, ADMIN_ID_EXISTS, CAMPUS_INACTIVE)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    UnsupportedMediaType:
+      description: Body is not application/json (UNSUPPORTED_MEDIA_TYPE)
       content:
         application/json:
           schema:

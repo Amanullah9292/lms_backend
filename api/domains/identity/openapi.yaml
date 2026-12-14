@@ -1,0 +1,470 @@
+openapi: 3.1.0
+
+info:
+  title: University LMS - Identity API
+  version: 1.0.0
+  description: Sign-up, login, and the current user's profile and qualifications.
+
+servers:
+  - url: /
+
+# Every operation needs a valid bearer token unless it says otherwise.
+# Any logged-in user type may call it.
+security:
+  - bearerAuth: []
+
+paths:
+  /api/v1/auth/signup:
+    post:
+      operationId: signUp
+      tags: [Auth]
+      summary: Create an account
+      description: Public. The new account is of type user.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignUpRequest"
+      responses:
+        "201":
+          description: Account created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      tags: [Auth]
+      summary: Log in and get an access token
+      description: Public. Every user type logs in here.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      tags: [Auth]
+      summary: Block the current access token
+      security:
+        - bearerAuth: []
+      responses:
+        "204":
+          description: Logged out
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/me:
+    get:
+      operationId: getMe
+      tags: [Me]
+      summary: Get own account, profile and qualifications
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Current user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/me/profile:
+    patch:
+      operationId: updateMyProfile
+      tags: [Me]
+      summary: Update own profile
+      description: >
+        Only the fields sent are changed. An empty string clears an
+        optional field. fullName and dateOfBirth cannot be cleared.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProfileUpdateRequest"
+      responses:
+        "200":
+          description: Updated profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Profile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/me/qualifications:
+    get:
+      operationId: listMyQualifications
+      tags: [Me]
+      summary: List own qualifications
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Qualifications in the order added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QualificationList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: addMyQualification
+      tags: [Me]
+      summary: Add a qualification
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QualificationRequest"
+      responses:
+        "201":
+          description: Qualification added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Qualification"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/me/qualifications/{qualificationId}:
+    parameters:
+      - name: qualificationId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: replaceMyQualification
+      tags: [Me]
+      summary: Replace a qualification (all fields)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QualificationRequest"
+      responses:
+        "200":
+          description: Qualification replaced
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Qualification"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteMyQualification
+      tags: [Me]
+      summary: Remove a qualification
+      security:
+        - bearerAuth: []
+      responses:
+        "204":
+          description: Qualification removed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    SignUpRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password, fullName]
+      properties:
+        email:
+          type: string
+          maxLength: 254
+        password:
+          type: string
+          description: 8 to 72 bytes.
+        fullName:
+          type: string
+          description: 2 to 120 characters.
+
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+
+    LoginResponse:
+      type: object
+      required: [accessToken, expiresAt]
+      properties:
+        accessToken:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+
+    Account:
+      type: object
+      required: [id, email, status, createdAt]
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+        status:
+          type: string
+          enum: [active, disabled]
+        createdAt:
+          type: string
+          format: date-time
+
+    Profile:
+      type: object
+      required: [fullName, fatherName, cnic, gender, phone, address, updatedAt]
+      properties:
+        fullName:
+          type: string
+        fatherName:
+          type: string
+        cnic:
+          type: string
+          description: 13 digits, no dashes. Empty if not set.
+        dateOfBirth:
+          type: string
+          format: date
+          description: Absent if not set.
+        gender:
+          type: string
+          description: male, female, other, or empty if not set.
+        phone:
+          type: string
+        address:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+
+    ProfileUpdateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        fullName:
+          type: string
+        fatherName:
+          type: string
+        cnic:
+          type: string
+          description: 13 digits, dashes allowed (35202-1234567-1).
+        dateOfBirth:
+          type: string
+          format: date
+        gender:
+          type: string
+          enum: [male, female, other, ""]
+        phone:
+          type: string
+        address:
+          type: string
+
+    QualificationType:
+      type: string
+      enum: [matric, o_level, fsc, ics, icom, fa, a_level, dae]
+
+    QualificationRequest:
+      type: object
+      additionalProperties: false
+      required: [type, board, passingYear, obtainedMarks, totalMarks]
+      properties:
+        type:
+          $ref: "#/components/schemas/QualificationType"
+        board:
+          type: string
+        passingYear:
+          type: integer
+        obtainedMarks:
+          type: integer
+        totalMarks:
+          type: integer
+
+    Qualification:
+      type: object
+      required:
+        [id, type, level, board, passingYear, obtainedMarks, totalMarks, percentage, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        type:
+          $ref: "#/components/schemas/QualificationType"
+        level:
+          type: string
+          enum: [matric, intermediate]
+        board:
+          type: string
+        passingYear:
+          type: integer
+        obtainedMarks:
+          type: integer
+        totalMarks:
+          type: integer
+        percentage:
+          type: number
+          format: double
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    QualificationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Qualification"
+
+    MeResponse:
+      type: object
+      required: [account, profile, qualifications, profileComplete]
+      properties:
+        account:
+          $ref: "#/components/schemas/Account"
+        profile:
+          $ref: "#/components/schemas/Profile"
+        qualifications:
+          type: array
+          items:
+            $ref: "#/components/schemas/Qualification"
+        profileComplete:
+          type: boolean
+          description: True when the user may apply for admission.
+
+    FieldError:
+      type: object
+      required: [field, reason]
+      properties:
+        field:
+          type: string
+        reason:
+          type: string
+
+    ErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: >
+            VALIDATION_FAILED, EMAIL_TAKEN, INVALID_CREDENTIALS,
+            UNAUTHENTICATED, QUALIFICATION_NOT_FOUND, INTERNAL_ERROR,
+            or a request body error code.
+        message:
+          type: string
+        fields:
+          type: array
+          description: Present only for VALIDATION_FAILED.
+          items:
+            $ref: "#/components/schemas/FieldError"
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    Unauthorized:
+      description: >
+        Missing or bad token (UNAUTHENTICATED), or wrong email or
+        password on login (INVALID_CREDENTIALS)
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    Conflict:
+      description: Resource conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    UnsupportedMediaType:
+      description: Body is not application/json (UNSUPPORTED_MEDIA_TYPE)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
