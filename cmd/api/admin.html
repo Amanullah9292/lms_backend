@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>University LMS Admin</title>
+<style>
+:root{--bg:#f4f6fb;--card:#fff;--ink:#172033;--mute:#667085;--line:#e3e8f0;--brand:#172554;--accent:#2563eb;--bad:#b42318;--ok:#067647}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,sans-serif}
+header{background:var(--brand);color:#fff;display:flex;gap:8px;align-items:center;padding:12px 24px}
+header b{margin-right:auto}
+header button{background:transparent;border-color:#ffffff55;color:#fff}
+header button.on{background:#fff;color:var(--brand)}
+main{max-width:960px;margin:24px auto;padding:0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px;overflow-x:auto}
+.login{max-width:380px;margin:12vh auto}
+h2{margin:0 0 12px;font-size:19px}
+label{display:block;margin:10px 0 4px;font-size:13px;color:var(--mute)}
+input,select,textarea{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;font:inherit;background:#fff;color:var(--ink)}
+input[type=checkbox]{width:auto}
+fieldset{border:1px solid var(--line);border-radius:8px;margin:14px 0 0;padding:4px 14px 14px}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:7px 14px}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.danger{color:var(--bad)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;color:var(--mute);text-transform:uppercase}
+dl{display:grid;grid-template-columns:200px 1fr;gap:6px 12px;margin:0}
+dt{color:var(--mute)}dd{margin:0;word-break:break-word}
+#msg{position:fixed;right:16px;bottom:16px;max-width:420px;padding:12px 16px;border-radius:8px;color:#fff;background:var(--ok);white-space:pre-wrap}
+#msg.bad{background:var(--bad)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header id="nav" hidden>
+  <b>University LMS Admin</b>
+  <button id="tabCampus">Campuses</button>
+  <button id="tabMe">My profile</button>
+  <button id="logout">Log out</button>
+</header>
+<main id="view"></main>
+<div id="msg" hidden></div>
+<script>
+const API = '/api/v1';
+const view = document.getElementById('view');
+const nav = document.getElementById('nav');
+let token = sessionStorage.getItem('token');
+let spec = null, timer;
+
+function el(tag, props = {}, ...kids) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids.filter(k => k !== null && k !== undefined));
+  return node;
+}
+const nice = k => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+const button = (text, onclick, cls = '') => el('button', {type: 'button', textContent: text, onclick, className: cls});
+
+function say(text, bad) {
+  const m = document.getElementById('msg');
+  m.textContent = text; m.className = bad ? 'bad' : ''; m.hidden = false;
+  clearTimeout(timer); timer = setTimeout(() => m.hidden = true, bad ? 8000 : 3000);
+}
+
+async function call(method, path, body) {
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(API + path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/auth/')) { endSession(); }
+    const e = data && data.error && typeof data.error === 'object' ? data.error : data;
+    const detail = e && (e.message || e.code) ? [e.code, e.message].filter(Boolean).join(': ') : (text || res.statusText);
+    const err = new Error(res.status + ' ' + detail); err.status = res.status; throw err;
+  }
+  return data;
+}
+const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { say(e.message, true); } };
+
+function endSession() {
+  token = null; sessionStorage.removeItem('token'); showLogin();
+}
+
+function showLogin() {
+  nav.hidden = true;
+  const email = el('input', {type: 'email', required: true, autocomplete: 'username'});
+  const password = el('input', {type: 'password', required: true, autocomplete: 'current-password'});
+  const form = el('form', {className: 'card login'},
+    el('h2', {textContent: 'Sign in'}),
+    el('label', {textContent: 'Email'}), email,
+    el('label', {textContent: 'Password'}), password,
+    el('div', {className: 'row'}, el('button', {className: 'primary', textContent: 'Log in'})));
+  form.onsubmit = guard(async ev => {
+    ev.preventDefault();
+    token = null;
+    const s = await call('POST', '/auth/login', {email: email.value, password: password.value});
+    token = s.accessToken; sessionStorage.setItem('token', token);
+    await showCampuses();
+  });
+  view.replaceChildren(form);
+}
+
+function tab(id) {
+  nav.hidden = false;
+  for (const b of ['tabCampus', 'tabMe']) document.getElementById(b).className = b === id ? 'on' : '';
+}
+
+function details(obj) {
+  const dl = el('dl');
+  const walk = (o, prefix) => {
+    for (const [k, v] of Object.entries(o || {})) {
+      const name = prefix + nice(k);
+      if (Array.isArray(v)) {
+        if (!v.length) dl.append(el('dt', {textContent: name}), el('dd', {textContent: 'None'}));
+        v.forEach((item, i) => typeof item === 'object' && item ? walk(item, name + ' ' + (i + 1) + ' · ')
+          : dl.append(el('dt', {textContent: name}), el('dd', {textContent: String(item)})));
+      } else if (v && typeof v === 'object') walk(v, name + ' · ');
+      else dl.append(el('dt', {textContent: name}), el('dd', {textContent: v === null || v === '' ? '-' : String(v)}));
+    }
+  };
+  walk(obj, '');
+  return dl;
+}
+
+/* ---- forms built from the OpenAPI schema ---- */
+function resolve(s) {
+  if (!s) return {};
+  if (s.$ref) return resolve(s.$ref.slice(2).split('/').reduce((o, k) => o[k], spec));
+  if (s.allOf) return s.allOf.map(resolve).reduce((a, b) => ({...a, ...b,
+    properties: {...a.properties, ...b.properties}, required: [...(a.required || []), ...(b.required || [])]}), {});
+  return s;
+}
+
+async function bodySchema(pattern, method) {
+  if (!spec) spec = await (await fetch('/openapi/campus.json')).json();
+  const path = Object.keys(spec.paths).find(p => pattern.test(p));
+  const op = path && spec.paths[path][method];
+  let rb = op && op.requestBody;
+  if (rb && rb.$ref) rb = resolve(rb);
+  if (!rb) throw new Error('No request body found in the campus spec');
+  return resolve(rb.content['application/json'].schema);
+}
+
+// Returns {node, read}. read() gives undefined when there is nothing to send.
+function field(name, raw, value, required, editing) {
+  const s = resolve(raw);
+  const label = nice(name) + (required && !editing ? ' *' : '');
+  if (s.type === 'object' || s.properties) {
+    const parts = Object.entries(s.properties || {}).map(([k, v]) =>
+      [k, field(k, v, value && value[k], required && (s.required || []).includes(k), editing)]);
+    return {
+      node: el('fieldset', {}, el('legend', {textContent: label}), ...parts.map(p => p[1].node)),
+      read() {
+        const out = {};
+        for (const [k, f] of parts) { const v = f.read(); if (v !== undefined) out[k] = v; }
+        return Object.keys(out).length ? out : undefined;
+      }
+    };
+  }
+  let input, get;
+  if (s.enum) {
+    input = el('select', {}, el('option', {value: '', textContent: '-'}), ...s.enum.map(o => el('option', {value: o, textContent: o})));
+    get = () => input.value || undefined;
+  } else if (s.type === 'boolean') {
+    input = el('input', {type: 'checkbox', checked: !!value});
+    get = () => input.checked;
+  } else if (s.type === 'integer' || s.type === 'number') {
+    input = el('input', {type: 'number', step: s.type === 'integer' ? '1' : 'any'});
+    get = () => input.value === '' ? undefined : Number(input.value);
+  } else if (s.type === 'array') {
+    const simple = ['string', 'integer', 'number'].includes(resolve(s.items).type);
+    input = simple ? el('input', {placeholder: 'Separate values with commas'}) : el('textarea', {rows: 4, placeholder: 'JSON list'});
+    get = () => {
+      const t = input.value.trim();
+      if (!t) return undefined;
+      if (!simple) return JSON.parse(t);
+      const list = t.split(',').map(x => x.trim()).filter(Boolean);
+      return resolve(s.items).type === 'string' ? list : list.map(Number);
+    };
+  } else {
+    const type = /password/i.test(name) || s.format === 'password' ? 'password'
+      : s.format === 'email' ? 'email' : s.format === 'date' ? 'date' : 'text';
+    input = el('input', {type, autocomplete: type === 'password' ? 'new-password' : 'off'});
+    get = () => input.value === '' ? undefined : input.value;
+  }
+  if (value !== undefined && value !== null && s.type !== 'boolean') {
+    input.value = Array.isArray(value) ? (typeof value[0] === 'object' ? JSON.stringify(value) : value.join(', ')) : value;
+  }
+  if (required && !editing && s.type !== 'boolean') input.required = true;
+  const before = JSON.stringify(editing ? safe(get) : null);
+  return {
+    node: el('div', {}, el('label', {textContent: label}), input),
+    read() { const v = get(); return editing && JSON.stringify(v) === before ? undefined : v; }
+  };
+}
+function safe(get) { try { return get(); } catch { return undefined; } }
+
+function formCard(title, schema, current, submit, cancel) {
+  const editing = !!current;
+  const parts = Object.entries(schema.properties || {}).map(([k, v]) =>
+    [k, field(k, v, current && current[k], (schema.required || []).includes(k), editing)]);
+  const form = el('form', {className: 'card'}, el('h2', {textContent: title}), ...parts.map(p => p[1].node),
+    el('div', {className: 'row'}, el('button', {className: 'primary', textContent: 'Save'}), button('Cancel', cancel)));
+  form.onsubmit = guard(async ev => {
+    ev.preventDefault();
+    const body = {};
+    for (const [k, f] of parts) { const v = f.read(); if (v !== undefined) body[k] = v; }
+    if (editing && !Object.keys(body).length) return say('Nothing changed');
+    await submit(body);
+  });
+  view.replaceChildren(form);
+}
+
+/* ---- campuses ---- */
+const rec = c => c.campus || c;   // items are {campus, administrator}
+const codeOf = c => rec(c).code || rec(c).campusCode;
+const onePath = code => '/campuses/' + encodeURIComponent(code);
+
+async function showCampuses(page = 1) {
+  tab('tabCampus');
+  view.replaceChildren(el('div', {className: 'card', textContent: 'Loading...'}));
+  let data;
+  try { data = await call('GET', '/campuses?page=' + page + '&pageSize=20'); }
+  catch (e) {
+    if (e.status === 403) { view.replaceChildren(el('div', {className: 'card', textContent: 'Your account has no access to campuses.'})); return; }
+    throw e;
+  }
+  const list = Array.isArray(data) ? data : Object.values(data || {}).find(Array.isArray) || [];
+  const cols = [
+    ['Code', codeOf], ['Name', c => rec(c).name], ['City', c => rec(c).location && rec(c).location.city],
+    ['Status', c => rec(c).status], ['Admin', c => c.administrator && c.administrator.name]
+  ];
+  const table = el('table', {},
+    el('thead', {}, el('tr', {}, ...cols.map(([title]) => el('th', {textContent: title})), el('th'))),
+    el('tbody', {}, ...list.map(c => el('tr', {},
+      ...cols.map(([, get]) => el('td', {textContent: get(c) || '-'})),
+      el('td', {}, button('Open', guard(() => showCampus(codeOf(c)))))))));
+  const pager = el('div', {className: 'row'},
+    page > 1 ? button('Previous', guard(() => showCampuses(page - 1))) : null,
+    list.length === 20 ? button('Next', guard(() => showCampuses(page + 1))) : null);
+  view.replaceChildren(el('div', {className: 'card'},
+    el('h2', {textContent: 'Campuses'}),
+    button('+ New campus', guard(createCampus), 'primary'),
+    list.length ? table : el('p', {textContent: 'No campuses yet.'}), pager));
+}
+
+async function createCampus() {
+  const schema = await bodySchema(/\/campuses$/, 'post');
+  formCard('New campus', schema, null, async body => {
+    await call('POST', '/campuses', body);
+    say('Campus created'); await showCampuses();
+  }, guard(() => showCampuses()));
+}
+
+async function showCampus(code) {
+  tab('tabCampus');
+  const c = await call('GET', onePath(code));
+  const edit = guard(async () => {
+    const schema = await bodySchema(/\/campuses\/\{[^}]+\}$/, 'patch');
+    const current = schema.properties && schema.properties.campus ? c : rec(c);
+    formCard('Edit ' + code, schema, current, async body => {
+      await call('PATCH', onePath(code), body);
+      say('Campus updated'); await showCampus(code);
+    }, guard(() => showCampus(code)));
+  });
+  const activate = guard(async () => {
+    await call('POST', onePath(code) + '/activate');
+    say('Campus activated'); await showCampus(code);
+  });
+  const remove = guard(async () => {
+    if (!confirm('Deactivate or delete campus ' + code + '?')) return;
+    await call('DELETE', onePath(code));
+    say('Done'); await showCampuses();
+  });
+  view.replaceChildren(el('div', {className: 'card'},
+    el('h2', {textContent: 'Campus ' + code}), details(c),
+    el('div', {className: 'row'}, button('Back', guard(() => showCampuses())), button('Edit', edit, 'primary'),
+      button('Activate', activate), button('Deactivate / delete', remove, 'danger'))));
+}
+
+/* ---- profile (any signed-in user) ---- */
+async function showMe() {
+  tab('tabMe');
+  const me = await call('GET', '/me');
+  view.replaceChildren(el('div', {className: 'card'}, el('h2', {textContent: 'My profile'}), details(me)));
+}
+
+document.getElementById('tabCampus').onclick = guard(() => showCampuses());
+document.getElementById('tabMe').onclick = guard(showMe);
+document.getElementById('logout').onclick = guard(async () => {
+  try { await call('POST', '/auth/logout'); } finally { endSession(); }
+});
+
+token ? guard(() => showCampuses())() : showLogin();
+</script>
+</body>
+</html>

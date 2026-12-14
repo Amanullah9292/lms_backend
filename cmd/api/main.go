@@ -117,6 +117,8 @@ func main() {
 		log.Println("WARNING: AUTH_DISABLED, every request without a token is Super Admin")
 	}
 
+	router.Get("/admin", adminPage)
+
 	// 6. Health endpoint.
 	router.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
