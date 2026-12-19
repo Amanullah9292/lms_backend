@@ -12,16 +12,17 @@ import (
 type Config struct {
 	Database           DatabaseConfig
 	UniversityName     string
-	SuperAdminID       string
+	SuperAdminEmail    string
 	SuperAdminPassword string
 }
 
 type Result struct {
-	DatabaseName          string
-	Initialized           bool
-	UniversityNameUpdated bool
-	PasswordUpdated       bool
-	Noop                  bool
+	DatabaseName           string
+	Initialized            bool
+	UniversityNameUpdated  bool
+	SuperAdminEmailUpdated bool
+	PasswordUpdated        bool
+	Noop                   bool
 }
 
 type Service struct {
@@ -54,11 +55,11 @@ func (s *Service) Run(
 	}
 
 	config.UniversityName = strings.TrimSpace(config.UniversityName)
-	config.SuperAdminID = strings.TrimSpace(config.SuperAdminID)
+	config.SuperAdminEmail = strings.ToLower(strings.TrimSpace(config.SuperAdminEmail))
 
 	// No input means no operation.
 	if config.UniversityName == "" &&
-		config.SuperAdminID == "" &&
+		config.SuperAdminEmail == "" &&
 		config.SuperAdminPassword == "" {
 		result.Noop = true
 		return result, nil
@@ -149,18 +150,17 @@ func (s *Service) Run(
 		return result, nil
 	}
 
-	// 6. Existing installations cannot change the initial admin ID.
-	if config.SuperAdminID != "" {
-		return result, fmt.Errorf(
-			"super admin ID is immutable after installation; omit --admin-id",
-		)
-	}
-
-	// 7. Prepare only explicitly requested updates.
 	var updates BootstrapUpdates
 
 	if config.UniversityName != "" {
 		updates.UniversityName = &config.UniversityName
+	}
+
+	if config.SuperAdminEmail != "" {
+		if !strings.Contains(config.SuperAdminEmail, "@") {
+			return result, fmt.Errorf("invalid super admin email")
+		}
+		updates.SuperAdminEmail = &config.SuperAdminEmail
 	}
 
 	if config.SuperAdminPassword != "" {
@@ -176,16 +176,17 @@ func (s *Service) Run(
 	}
 
 	if updates.UniversityName == nil &&
+		updates.SuperAdminEmail == nil &&
 		updates.SuperAdminPasswordHash == nil {
 		return result, nil
 	}
 
-	// 8. Apply updates without changing the admin ID.
 	if err := store.ApplyUpdates(ctx, updates); err != nil {
 		return result, fmt.Errorf("apply bootstrap updates: %w", err)
 	}
 
 	result.UniversityNameUpdated = updates.UniversityName != nil
+	result.SuperAdminEmailUpdated = updates.SuperAdminEmail != nil
 	result.PasswordUpdated = updates.SuperAdminPasswordHash != nil
 
 	return result, nil
@@ -195,18 +196,15 @@ func (s *Service) prepareInitialInstallation(
 	ctx context.Context,
 	config Config,
 ) (InitialInstallation, error) {
-
 	if config.UniversityName == "" {
 		return InitialInstallation{}, fmt.Errorf(
 			"--university is required for initial installation",
 		)
 	}
 
-	adminID, err := domain.ParseAdminID(config.SuperAdminID)
-	if err != nil {
+	if config.SuperAdminEmail == "" || !strings.Contains(config.SuperAdminEmail, "@") {
 		return InitialInstallation{}, fmt.Errorf(
-			"invalid --admin-id: %w",
-			err,
+			"valid --email is required for initial installation",
 		)
 	}
 
@@ -226,7 +224,7 @@ func (s *Service) prepareInitialInstallation(
 
 	return InitialInstallation{
 		UniversityName:         config.UniversityName,
-		SuperAdminID:           adminID,
+		SuperAdminEmail:        config.SuperAdminEmail,
 		SuperAdminPasswordHash: passwordHash,
 	}, nil
 }

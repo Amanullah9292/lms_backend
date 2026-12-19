@@ -14,11 +14,8 @@ import (
 
 var _ AuthUseCases = (*AuthService)(nil)
 
-// dummyPassword is hashed once at start-up. Login checks unknown
-// emails against it so they take as long as known ones.
 const dummyPassword = "dummy-password-for-timing"
 
-// AuthService implements AuthUseCases.
 type AuthService struct {
 	users     UserRepository
 	hasher    PasswordHasher
@@ -30,9 +27,6 @@ type AuthService struct {
 	dummyHash string
 }
 
-// NewAuthService wires the service. now and newID may be nil; they
-// default to time.Now and uuid.NewString. It hashes a dummy password
-// once, so it can fail if the hasher fails.
 func NewAuthService(
 	ctx context.Context,
 	users UserRepository,
@@ -67,8 +61,6 @@ func NewAuthService(
 	}, nil
 }
 
-// SignUp validates the input, hashes the password and stores a new
-// active user with a profile holding the full name.
 func (s *AuthService) SignUp(ctx context.Context, in SignUpInput) (Account, error) {
 	email, fullName, err := validateSignUp(in)
 	if err != nil {
@@ -80,26 +72,21 @@ func (s *AuthService) SignUp(ctx context.Context, in SignUpInput) (Account, erro
 		return Account{}, fmt.Errorf("hash password: %w", err)
 	}
 
-	now := s.now().UTC()
 	user := domain.User{
 		ID:           domain.UserID(s.newID()),
 		Email:        email,
+		FullName:     fullName,
 		PasswordHash: hash,
 		Status:       domain.UserActive,
-		CreatedAt:    now,
-		UpdatedAt:    now,
 	}
-	profile := domain.Profile{UserID: user.ID, FullName: fullName, UpdatedAt: now}
 
-	if err := s.users.Create(ctx, user, profile); err != nil {
+	if err := s.users.Create(ctx, user); err != nil {
 		return Account{}, fmt.Errorf("create user: %w", err)
 	}
 
 	return toAccount(user), nil
 }
 
-// Login returns domain.ErrInvalidCredentials for an unknown email, a
-// wrong password or a disabled account, so callers cannot tell which.
 func (s *AuthService) Login(ctx context.Context, email, password string) (Session, error) {
 	user, err := s.findForLogin(ctx, email)
 	if err != nil {
@@ -125,15 +112,17 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (Sessio
 		return Session{}, fmt.Errorf("issue token: %w", err)
 	}
 
-	return Session{Token: tok.Value, ExpiresAt: tok.ExpiresAt, UserID: user.ID}, nil
+	return Session{
+		Token:     tok.Value,
+		ExpiresAt: tok.ExpiresAt,
+		UserID:    user.ID,
+	}, nil
 }
 
-// findForLogin returns nil (and no error) when no usable user matches,
-// so Login can still run the dummy hash check.
 func (s *AuthService) findForLogin(ctx context.Context, rawEmail string) (*domain.User, error) {
 	email, err := domain.NormalizeEmail(rawEmail)
 	if err != nil {
-		return nil, nil // a malformed email matches no user
+		return nil, nil
 	}
 
 	user, err := s.users.GetByEmail(ctx, email)
@@ -147,7 +136,6 @@ func (s *AuthService) findForLogin(ctx context.Context, rawEmail string) (*domai
 	return &user, nil
 }
 
-// Logout blocks the token until it expires.
 func (s *AuthService) Logout(ctx context.Context, rawToken string) error {
 	claims, err := s.verify(ctx, rawToken)
 	if err != nil {
@@ -161,15 +149,13 @@ func (s *AuthService) Logout(ctx context.Context, rawToken string) error {
 	return nil
 }
 
-// Authenticate returns the token's user id if the token is valid, not
-// blocked, and its user exists and is active.
 func (s *AuthService) Authenticate(ctx context.Context, rawToken string) (domain.UserID, error) {
 	claims, err := s.verify(ctx, rawToken)
 	if err != nil {
 		return "", err
 	}
 
-	user, _, err := s.users.GetByID(ctx, claims.UserID)
+	user, err := s.users.GetByID(ctx, claims.UserID)
 	if errors.Is(err, domain.ErrUserNotFound) {
 		return "", ErrUnauthenticated
 	}
@@ -184,13 +170,10 @@ func (s *AuthService) Authenticate(ctx context.Context, rawToken string) (domain
 	return user.ID, nil
 }
 
-// verify checks the token and the blocklist. Token problems become
-// ErrUnauthenticated; context errors are returned as they are.
 func (s *AuthService) verify(ctx context.Context, rawToken string) (TokenClaims, error) {
 	if err := ctx.Err(); err != nil {
 		return TokenClaims{}, err
 	}
-
 	if rawToken == "" {
 		return TokenClaims{}, ErrUnauthenticated
 	}
@@ -200,7 +183,6 @@ func (s *AuthService) verify(ctx context.Context, rawToken string) (TokenClaims,
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return TokenClaims{}, ctxErr
 		}
-
 		return TokenClaims{}, ErrUnauthenticated
 	}
 
@@ -215,12 +197,10 @@ func (s *AuthService) verify(ctx context.Context, rawToken string) (TokenClaims,
 	return claims, nil
 }
 
-// validateSignUp reports bad email, full name and password together.
 func validateSignUp(in SignUpInput) (string, string, error) {
 	email, fullName, err := domain.ValidateSignUp(in.Email, in.FullName)
 
 	var fields []domain.FieldError
-
 	var ve *domain.ValidationError
 	if errors.As(err, &ve) {
 		fields = append(fields, ve.Fields...)

@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 )
 
-// QualificationType is one of a fixed list of accepted qualifications.
 type QualificationType string
 
 const (
@@ -20,7 +19,6 @@ const (
 	QualDAE    QualificationType = "dae"
 )
 
-// QualificationLevel groups types: admissions need one of each level.
 type QualificationLevel string
 
 const (
@@ -28,7 +26,6 @@ const (
 	LevelIntermediate QualificationLevel = "intermediate"
 )
 
-// Level returns the level of t, or "" when t is not a known type.
 func (t QualificationType) Level() QualificationLevel {
 	switch t {
 	case QualMatric, QualOLevel:
@@ -40,10 +37,15 @@ func (t QualificationType) Level() QualificationLevel {
 	}
 }
 
-// Valid reports whether t is a known type.
+func (q Qualification) Percentage() float64 {
+	if q.TotalMarks == 0 {
+		return 0
+	}
+	return float64(q.ObtainedMarks) / float64(q.TotalMarks) * 100
+}
+
 func (t QualificationType) Valid() bool { return t.Level() != "" }
 
-// Qualification is one exam result held by a user.
 type Qualification struct {
 	ID            string
 	UserID        UserID
@@ -56,15 +58,6 @@ type Qualification struct {
 	UpdatedAt     time.Time
 }
 
-// Percentage returns obtained / total × 100, or 0 when total is not positive.
-func (q Qualification) Percentage() float64 {
-	if q.TotalMarks <= 0 {
-		return 0
-	}
-
-	return float64(q.ObtainedMarks) / float64(q.TotalMarks) * 100
-}
-
 const (
 	minPassingYear = 1950
 	maxTotalMarks  = 2000
@@ -72,8 +65,6 @@ const (
 	maxBoardRunes  = 120
 )
 
-// ValidateQualification normalizes q's input fields and reports every
-// invalid one together. now bounds the passing year.
 func ValidateQualification(q Qualification, now time.Time) (Qualification, error) {
 	var fe fieldErrors
 

@@ -36,7 +36,7 @@ dt{color:var(--mute)}dd{margin:0;word-break:break-word}
 </head>
 <body>
 <header id="nav" hidden>
-  <b>University LMS Admin</b>
+  <b id="brand">University LMS Admin</b>
   <button id="tabCampus">Campuses</button>
   <button id="tabMe">My profile</button>
   <button id="logout">Log out</button>
@@ -48,7 +48,7 @@ const API = '/api/v1';
 const view = document.getElementById('view');
 const nav = document.getElementById('nav');
 let token = sessionStorage.getItem('token');
-let spec = null, timer;
+let spec = null, timer, uniName = 'University LMS';
 
 function el(tag, props = {}, ...kids) {
   const node = Object.assign(document.createElement(tag), props);
@@ -91,7 +91,7 @@ function showLogin() {
   const email = el('input', {type: 'email', required: true, autocomplete: 'username'});
   const password = el('input', {type: 'password', required: true, autocomplete: 'current-password'});
   const form = el('form', {className: 'card login'},
-    el('h2', {textContent: 'Sign in'}),
+    el('h2', {textContent: uniName}), el('p', {textContent: 'Admin sign in', style: 'margin:0;color:var(--mute)'}),
     el('label', {textContent: 'Email'}), email,
     el('label', {textContent: 'Password'}), password,
     el('div', {className: 'row'}, el('button', {className: 'primary', textContent: 'Log in'})));
@@ -296,7 +296,9 @@ document.getElementById('logout').onclick = guard(async () => {
   try { await call('POST', '/auth/logout'); } finally { endSession(); }
 });
 
-token ? guard(() => showCampuses())() : showLogin();
+fetch('/university').then(r => r.json()).then(j => {
+  if (j && j.name) { uniName = j.name; document.title = j.name + ' Admin'; document.getElementById('brand').textContent = j.name; }
+}).catch(() => {}).finally(() => token ? guard(() => showCampuses())() : showLogin());
 </script>
 </body>
 </html>

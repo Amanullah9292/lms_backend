@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mac/fuuast_lms/internal/platform/security"
@@ -19,6 +20,15 @@ type config struct {
 
 	// JWTSecret signs access tokens. Never log it.
 	JWTSecret []byte
+
+	// UniversityName is shown in the admin panel.
+	UniversityName string
+
+	// Super Admin created at startup. The ID is generated, never set.
+	// SuperAdminPassword must never be logged.
+	SuperAdminEmail    string
+	SuperAdminPassword string
+	SuperAdminName     string
 }
 
 var errNoJWTSecret = errors.New("JWT_SECRET is required")
@@ -34,8 +44,26 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, fmt.Errorf("JWT_SECRET must be at least %d bytes", security.MinJWTSecretBytes)
 	}
 
-	return config{
-		MockAuth:  getenv("MOCK_AUTH") == "true",
-		JWTSecret: []byte(secret),
-	}, nil
+	cfg := config{
+		MockAuth:           getenv("MOCK_AUTH") == "true",
+		JWTSecret:          []byte(secret),
+		UniversityName:     strings.TrimSpace(getenv("UNIVERSITY_NAME")),
+		SuperAdminEmail:    strings.TrimSpace(getenv("SUPER_ADMIN_EMAIL")),
+		SuperAdminPassword: getenv("SUPER_ADMIN_PASSWORD"),
+		SuperAdminName:     strings.TrimSpace(getenv("SUPER_ADMIN_NAME")),
+	}
+
+	if cfg.SuperAdminName == "" {
+		cfg.SuperAdminName = "Super Admin"
+	}
+
+	if cfg.UniversityName == "" {
+		if cfg.MockAuth {
+			cfg.UniversityName = "Mock University"
+		} else {
+			cfg.UniversityName = "University"
+		}
+	}
+
+	return cfg, nil
 }

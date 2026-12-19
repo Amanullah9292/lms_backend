@@ -6,11 +6,14 @@ import (
 	"log"
 	"os"
 
-	"github.com/mac/fuuast_lms/internal/bootstrap/adapters/mock"
+	"github.com/mac/fuuast_lms/internal/bootstrap/adapters/postgres"
 	"github.com/mac/fuuast_lms/internal/bootstrap/application"
 )
 
-const databaseName = "fuuast_lms"
+const (
+	databaseName         = "fuuast_lms"
+	defaultMigrationsDir = "migrations"
+)
 
 func envOr(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
@@ -28,10 +31,10 @@ func main() {
 		"University name",
 	)
 
-	adminID := flag.String(
-		"admin-id",
+	email := flag.String(
+		"email",
 		"",
-		"Initial Super Admin ID (first installation only)",
+		"Initial Super Admin email",
 	)
 
 	password := flag.String(
@@ -48,7 +51,7 @@ func main() {
 
 	// Exit immediately when no options are provided.
 	if *university == "" &&
-		*adminID == "" &&
+		*email == "" &&
 		*password == "" {
 		log.Println("No bootstrap arguments supplied.")
 		log.Println("Nothing to do. Exiting.")
@@ -57,23 +60,23 @@ func main() {
 
 	config := application.Config{
 		Database: application.DatabaseConfig{
-			Host:                envOr("DB_HOST", "db"),
+			Host:                envOr("DB_HOST", "localhost"),
 			Port:                envOr("DB_PORT", "5432"),
 			Username:            envOr("DB_USER", "university_app"),
 			Password:            os.Getenv("DB_PASSWORD"),
 			MaintenanceDatabase: envOr("DB_MAINTENANCE_DATABASE", "postgres"),
 			SSLMode:             envOr("DB_SSLMODE", "disable"),
-			Name:                databaseName,
+			Name:                envOr("DB_NAME", databaseName),
 		},
 		UniversityName:     *university,
-		SuperAdminID:       *adminID,
+		SuperAdminEmail:    *email,
 		SuperAdminPassword: *password,
 	}
 
 	service := application.NewService(
-		mock.NewDatabaseProvisioner(),
-		mock.NewStoreFactory(),
-		mock.NewPasswordHasher(),
+		postgres.NewProvisioner(),
+		postgres.NewStoreFactory(envOr("MIGRATIONS_DIR", defaultMigrationsDir)),
+		postgres.NewBcryptHasher(),
 	)
 
 	result, err := service.Run(context.Background(), config)
@@ -82,13 +85,11 @@ func main() {
 	}
 
 	log.Println("--------------------------------")
-	log.Println("BOOTSTRAP COMPLETED - MOCK MODE")
+	log.Println("BOOTSTRAP COMPLETED")
 	log.Println("--------------------------------")
 
 	log.Printf("Database: %s", result.DatabaseName)
 	log.Printf("Initial installation: %t", result.Initialized)
 	log.Printf("University updated: %t", result.UniversityNameUpdated)
-	log.Printf("Password updated: %t", result.PasswordUpdated)
-
-	log.Println("No persistent database changes were made.")
+	log.Printf("Password updated")
 }

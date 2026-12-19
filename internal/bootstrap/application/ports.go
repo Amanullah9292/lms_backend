@@ -2,8 +2,6 @@ package application
 
 import (
 	"context"
-
-	"github.com/mac/fuuast_lms/internal/bootstrap/domain"
 )
 
 // DatabaseConfig contains infrastructure connection details.
@@ -42,7 +40,7 @@ type BootstrapStoreFactory interface {
 // InitialInstallation contains immutable initial setup information.
 type InitialInstallation struct {
 	UniversityName         string
-	SuperAdminID           domain.AdminID
+	SuperAdminEmail        string
 	SuperAdminPasswordHash string
 }
 
@@ -51,6 +49,7 @@ type InitialInstallation struct {
 // SuperAdminID is deliberately excluded.
 type BootstrapUpdates struct {
 	UniversityName         *string
+	SuperAdminEmail        *string
 	SuperAdminPasswordHash *string
 }
 

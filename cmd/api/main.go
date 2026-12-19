@@ -3,27 +3,21 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
-	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	campushttp "github.com/mac/fuuast_lms/internal/modules/campus/adapters/http"
-	campusapi "github.com/mac/fuuast_lms/internal/modules/campus/adapters/http/generated"
-	campusmock "github.com/mac/fuuast_lms/internal/modules/campus/adapters/mock"
-	campusapp "github.com/mac/fuuast_lms/internal/modules/campus/application"
-
-	identityhttp "github.com/mac/fuuast_lms/internal/modules/identity/adapters/http"
-	identityapi "github.com/mac/fuuast_lms/internal/modules/identity/adapters/http/generated"
-	identitymemory "github.com/mac/fuuast_lms/internal/modules/identity/adapters/memory"
-	identitymock "github.com/mac/fuuast_lms/internal/modules/identity/adapters/mock"
+	identitypostgres "github.com/mac/fuuast_lms/internal/modules/identity/adapters/postgres"
 	identitytoken "github.com/mac/fuuast_lms/internal/modules/identity/adapters/token"
 	identityapp "github.com/mac/fuuast_lms/internal/modules/identity/application"
-
+	"github.com/mac/fuuast_lms/internal/modules/identity/domain"
+	"github.com/mac/fuuast_lms/internal/platform/authctx"
 	"github.com/mac/fuuast_lms/internal/platform/httpx"
 	"github.com/mac/fuuast_lms/internal/platform/security"
 )
@@ -32,32 +26,54 @@ type HealthResponse struct {
 	Status string `json:"status"`
 }
 
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func main() {
 	ctx := context.Background()
 
-	// 1. Configuration. Never log the secret.
 	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
 
-	// 2. Identity: in-memory storage, mock hasher, real JWT.
+	pool, err := identitypostgres.OpenPool(ctx, identitypostgres.DBConfig{
+		Host:     envOr("DB_HOST", "localhost"),
+		Port:     envOr("DB_PORT", "5432"),
+		Username: envOr("DB_USER", "university_app"),
+		Password: os.Getenv("DB_PASSWORD"),
+		Name:     envOr("DB_NAME", "fuuast_lms"),
+		SSLMode:  envOr("DB_SSLMODE", "disable"),
+	})
+	if err != nil {
+		log.Fatalf("postgres: %v", err)
+	}
+	defer pool.Close()
+
+	identityStore := identitypostgres.NewStore(pool)
+
 	jwtService, err := security.NewJWTService(cfg.JWTSecret, tokenTTL, nil)
 	if err != nil {
 		log.Fatalf("jwt: %v", err)
 	}
-
 	tokens := identitytoken.NewJWT(jwtService)
 
-	users := identitymemory.NewUserRepository()
+	bcryptHasher, err := security.NewBcryptHasher(security.DefaultBcryptCost)
+	if err != nil {
+		log.Fatalf("bcrypt: %v", err)
+	}
 
 	authService, err := identityapp.NewAuthService(
 		ctx,
-		users,
-		identitymock.NewPasswordHasher(),
+		identityStore,
+		bcryptHasher,
 		tokens,
 		tokens,
-		identitymemory.NewTokenBlocklist(nil),
+		identityStore,
 		nil,
 		nil,
 	)
@@ -65,242 +81,177 @@ func main() {
 		log.Fatalf("auth service: %v", err)
 	}
 
-	profileService := identityapp.NewProfileService(
-		users,
-		identitymemory.NewQualificationRepository(),
-		nil,
-		nil,
-	)
+	authenticator := NewAuthenticator(authService, identityStore)
 
-	// User types are a mock until M2 roles. Unknown users are TypeUser.
-	userTypes := identitymock.NewUserTypes()
-
-	// One authenticator for every module's guard.
-	authenticator := identitymock.NewPrincipalResolver(authService, userTypes)
-
-	// 3. Campus: mock storage and hasher.
-	campusService := campusapp.NewService(
-		campusmock.NewRepository(),
-		campusmock.NewPasswordHasher(),
-	)
-
-	// 4. Mock mode: seeded logins, the PBK001 campus and the login log.
-	var handlerAuth identityapp.AuthUseCases = authService
-
-	if cfg.MockAuth {
-		if err := identitymock.Seed(ctx, authService, userTypes); err != nil {
-			log.Fatalf("seed identity: %v", err)
-		}
-
-		if err := campusmock.SeedCampuses(ctx, campusService); err != nil {
-			log.Fatalf("seed campuses: %v", err)
-		}
-
-		handlerAuth = identitymock.NewLoggingAuth(authService, userTypes, nil)
-	}
-
-	// 5. Router.
 	router := chi.NewRouter()
-
 	router.Use(middleware.RequestID)
 	router.Use(middleware.RealIP)
 	router.Use(middleware.Logger)
 	router.Use(middleware.Recoverer)
+	router.Use(httpx.LimitJSONBody)
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 
-	addr := ":8080"
-	if os.Getenv("AUTH_DISABLED") == "true" {
-		if !cfg.MockAuth {
-			log.Fatal("AUTH_DISABLED needs MOCK_AUTH=true")
-		}
-		addr = "127.0.0.1:8080" // this machine only
-		router.Use(noAuth(router))
-		log.Println("WARNING: AUTH_DISABLED, every request without a token is Super Admin")
-	}
-
-	router.Get("/admin", adminPage)
-
-	// 6. Health endpoint.
 	router.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		if err := json.NewEncoder(w).Encode(HealthResponse{
-			Status: "ok",
-		}); err != nil {
-			log.Printf("Health response error: %v", err)
-		}
+		writeJSON(w, http.StatusOK, HealthResponse{Status: "ok"})
 	})
 
-	// 7. OpenAPI specifications.
-	router.Get("/openapi/campus.json", func(w http.ResponseWriter, r *http.Request) {
-		spec, err := campusapi.GetSwagger()
-		if err != nil {
-			http.Error(
-				w,
-				"Unable to load Campus OpenAPI specification",
-				http.StatusInternalServerError,
-			)
-			return
+	router.Get("/university", func(w http.ResponseWriter, r *http.Request) {
+		var name string
+		if err := pool.QueryRow(r.Context(), `SELECT name FROM university WHERE singleton = true`).Scan(&name); err != nil || strings.TrimSpace(name) == "" {
+			name = cfg.UniversityName
 		}
-
-		w.Header().Set("Content-Type", "application/json")
-
-		if err := json.NewEncoder(w).Encode(spec); err != nil {
-			log.Printf("Campus OpenAPI response error: %v", err)
-		}
+		writeJSON(w, http.StatusOK, map[string]string{"name": name})
 	})
 
-	router.Get("/openapi/identity.json", func(w http.ResponseWriter, r *http.Request) {
-		spec, err := identityapi.GetSwagger()
-		if err != nil {
-			http.Error(
-				w,
-				"Unable to load Identity OpenAPI specification",
-				http.StatusInternalServerError,
-			)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-
-		if err := json.NewEncoder(w).Encode(spec); err != nil {
-			log.Printf("Identity OpenAPI response error: %v", err)
-		}
-	})
-
-	// 8. Swagger UI.
 	router.Get("/swagger", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
-
-		if _, err := w.Write([]byte(swaggerHTML)); err != nil {
-			log.Printf("Swagger UI response error: %v", err)
-		}
+		_, _ = w.Write([]byte(swaggerHTML))
 	})
 
-	// 9. Campus module routes.
-	// Middleware order:
-	// Guard -> Body limit -> OpenAPI validator -> Strict handler.
+	router.Post("/api/v1/auth/signup", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Email    string `json:"email"`
+			FullName string `json:"fullName"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, httpx.CodeBadRequest, "invalid JSON body", nil)
+			return
+		}
+		acc, err := authService.SignUp(r.Context(), identityapp.SignUpInput{
+			Email:    req.Email,
+			FullName: req.FullName,
+			Password: req.Password,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, domain.ErrEmailTaken):
+				httpx.WriteError(w, http.StatusConflict, "EMAIL_TAKEN", "email already in use", nil)
+			default:
+				var ve *domain.ValidationError
+				if errors.As(err, &ve) {
+					httpx.WriteError(w, http.StatusBadRequest, httpx.CodeBadRequest, "validation failed", ve.Fields)
+					return
+				}
+				httpx.WriteInternalError(w)
+			}
+			return
+		}
+		writeJSON(w, http.StatusCreated, acc)
+	})
 
-	campusValidator, campusGuard := specMiddlewares(
-		"campus",
-		campusapi.GetSwagger,
-		authenticator,
-	)
+	router.Post("/api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Email    string `json:"email"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, httpx.CodeBadRequest, "invalid JSON body", nil)
+			return
+		}
+		sess, err := authService.Login(r.Context(), req.Email, req.Password)
+		if err != nil {
+			if errors.Is(err, domain.ErrInvalidCredentials) {
+				httpx.WriteError(w, http.StatusUnauthorized, httpx.CodeUnauthenticated, "invalid credentials", nil)
+				return
+			}
+			httpx.WriteInternalError(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, sess)
+	})
 
-	campusapi.HandlerWithOptions(
-		campusapi.NewStrictHandlerWithOptions(
-			campushttp.NewHandler(campusService),
-			nil,
-			campusapi.StrictHTTPServerOptions{
-				RequestErrorHandlerFunc:  httpx.RequestErrorHandler,
-				ResponseErrorHandlerFunc: httpx.ResponseErrorHandler,
-			},
-		),
-		campusapi.ChiServerOptions{
-			BaseRouter: router,
-			Middlewares: []campusapi.MiddlewareFunc{
-				campusValidator,
-				httpx.LimitJSONBody,
-				campusGuard,
-			},
-			ErrorHandlerFunc: httpx.ParamErrorHandler,
-		},
-	)
+	router.With(authenticator.RequireAuth).Post("/api/v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := authctx.TokenFrom(r.Context())
+		if err := authService.Logout(r.Context(), raw); err != nil {
+			httpx.WriteInternalError(w)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 
-	// 10. Identity module routes.
+	router.With(authenticator.RequireAuth).Get("/api/v1/me", func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := authctx.PrincipalFrom(r.Context())
+		if !ok || strings.TrimSpace(principal.UserID) == "" {
+			writeUnauthorized(w)
+			return
+		}
+		user, err := identityStore.GetByID(r.Context(), domain.UserID(principal.UserID))
+		if err != nil {
+			if errors.Is(err, domain.ErrUserNotFound) {
+				writeUnauthorized(w)
+				return
+			}
+			httpx.WriteInternalError(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":       user.ID,
+			"email":    user.Email,
+			"fullName": user.FullName,
+			"status":   user.Status,
+			"phone":    user.Phone,
+			"address":  user.Address,
+		})
+	})
 
-	identityValidator, identityGuard := specMiddlewares(
-		"identity",
-		identityapi.GetSwagger,
-		authenticator,
-	)
+	router.With(authenticator.RequireAuth).Delete("/api/v1/me", func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := authctx.PrincipalFrom(r.Context())
+		if !ok || strings.TrimSpace(principal.UserID) == "" {
+			writeUnauthorized(w)
+			return
+		}
+		if err := identityStore.DeleteUser(r.Context(), domain.UserID(principal.UserID)); err != nil {
+			if errors.Is(err, domain.ErrUserNotFound) {
+				http.NotFound(w, r)
+				return
+			}
+			httpx.WriteInternalError(w)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 
-	identityapi.HandlerWithOptions(
-		identityapi.NewStrictHandlerWithOptions(
-			identityhttp.NewHandler(handlerAuth, profileService),
-			nil,
-			identityapi.StrictHTTPServerOptions{
-				RequestErrorHandlerFunc:  httpx.RequestErrorHandler,
-				ResponseErrorHandlerFunc: httpx.ResponseErrorHandler,
-			},
-		),
-		identityapi.ChiServerOptions{
-			BaseRouter: router,
-			Middlewares: []identityapi.MiddlewareFunc{
-				identityValidator,
-				httpx.LimitJSONBody,
-				identityGuard,
-			},
-			ErrorHandlerFunc: httpx.ParamErrorHandler,
-		},
-	)
+	router.Get("/openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(openAPIJSON))
+	})
 
-	// 11. Start HTTP server.
+	router.Get("/swagger", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write([]byte(swaggerHTML))
+	})
+
 	server := &http.Server{
-		Addr:              addr,
+		Addr:              ":8080",
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Println("University LMS API starting")
-
-	if cfg.MockAuth {
-		log.Println("MOCK_AUTH=true: seeded mock logins and campus PBK001")
-	}
-
-	log.Println("Campus module: MOCK storage")
-	log.Println("Registered: GET, POST /api/v1/campuses")
-	log.Println("Registered: GET, PATCH, DELETE /api/v1/campuses/{campusCode}")
-	log.Println("Registered: POST /api/v1/campuses/{campusCode}/activate")
-
-	log.Println("Identity module: in-memory storage, mock hasher, JWT")
-	log.Println("Registered: POST /api/v1/auth/signup, /api/v1/auth/login, /api/v1/auth/logout")
-	log.Println("Registered: GET /api/v1/me, PATCH /api/v1/me/profile")
-	log.Println("Registered: GET, POST /api/v1/me/qualifications")
-	log.Println("Registered: PUT, DELETE /api/v1/me/qualifications/{qualificationId}")
-
-	log.Println("Swagger UI: http://localhost:8080/swagger")
-	log.Println("Campus OpenAPI: /openapi/campus.json")
-	log.Println("Identity OpenAPI: /openapi/identity.json")
-
-	log.Println("Listening on :8080")
-
-	if err := server.ListenAndServe(); err != nil &&
-		err != http.ErrServerClosed {
+	log.Println("University LMS API listening on :8080")
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
 }
 
-// specMiddlewares builds a module's request validator and auth guard
-// from its embedded spec. Each gets its own spec copy, because the
-// validator changes the one it is given.
-func specMiddlewares(
-	module string,
-	loadSpec func() (*openapi3.T, error),
-	authenticator httpx.Authenticator,
-) (validator, guard func(http.Handler) http.Handler) {
-
-	validatorSpec, err := loadSpec()
-	if err != nil {
-		log.Fatalf("load %s spec: %v", module, err)
-	}
-
-	guardSpec, err := loadSpec()
-	if err != nil {
-		log.Fatalf("load %s spec: %v", module, err)
-	}
-
-	validator, err = httpx.RequestValidator(validatorSpec)
-	if err != nil {
-		log.Fatalf("%s request validator: %v", module, err)
-	}
-
-	guard, err = httpx.Guard(guardSpec, authenticator)
-	if err != nil {
-		log.Fatalf("%s guard: %v", module, err)
-	}
-
-	return validator, guard
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 const swaggerHTML = `<!DOCTYPE html>
@@ -308,74 +259,136 @@ const swaggerHTML = `<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <title>University LMS API Documentation</title>
-
-    <link
-        rel="stylesheet"
-        href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"
-    />
-
-    <style>
-        body {
-            margin: 0;
-            background: #fafafa;
-        }
-
-        .swagger-ui .topbar {
-            background-color: #172554;
-        }
-    </style>
+    <title>University LMS API</title>
+    <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
 </head>
-
 <body>
-
     <div id="swagger-ui"></div>
-
     <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
-
     <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-standalone-preset.js"></script>
-
     <script>
         window.onload = function () {
-
             window.ui = SwaggerUIBundle({
-
-                urls: [
-                    {
-                        name: "Campus API",
-                        url: "/openapi/campus.json"
-                    },
-                    {
-                        name: "Identity API",
-                        url: "/openapi/identity.json"
-                    }
-                ],
-
-                "urls.primaryName": "Campus API",
-
+                url: "/openapi.json",
                 dom_id: "#swagger-ui",
-
-                deepLinking: true,
-
-                displayRequestDuration: true,
-
-                filter: true,
-
-                persistAuthorization: true,
-
-                presets: [
-                    SwaggerUIBundle.presets.apis,
-                    SwaggerUIStandalonePreset
-                ],
-
-                layout: "StandaloneLayout",
-
-                validatorUrl: null
+                presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
+                layout: "StandaloneLayout"
             });
-
         };
     </script>
-
 </body>
 </html>`
+
+const openAPIJSON = `{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "University LMS API",
+    "version": "1.0.0"
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health check",
+        "responses": {
+          "200": { "description": "OK" }
+        }
+      }
+    },
+    "/university": {
+      "get": {
+        "summary": "Get university name",
+        "responses": {
+          "200": { "description": "OK" }
+        }
+      }
+    },
+    "/api/v1/auth/signup": {
+      "post": {
+        "summary": "Sign up",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email", "fullName", "password"],
+                "properties": {
+                  "email": { "type": "string", "format": "email" },
+                  "fullName": { "type": "string" },
+                  "password": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Created" },
+          "400": { "description": "Validation failed" },
+          "409": { "description": "Email already in use" }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "summary": "Log in",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email", "password"],
+                "properties": {
+                  "email": { "type": "string", "format": "email" },
+                  "password": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "OK" },
+          "401": { "description": "Invalid credentials" }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "summary": "Log out",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "204": { "description": "No Content" },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    },
+    "/api/v1/me": {
+      "get": {
+        "summary": "Get current user",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "OK" },
+          "401": { "description": "Unauthorized" }
+        }
+      },
+      "delete": {
+        "summary": "Delete current user",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "204": { "description": "No Content" },
+          "401": { "description": "Unauthorized" },
+          "404": { "description": "Not found" }
+        }
+      }
+    }
+  }
+}`
